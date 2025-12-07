@@ -1,0 +1,9 @@
+请在终端执行以下命令：
+
+cd "/Users/martin/Local Sites/qfacc/app/public/wp-content/plugins/rewrite-rules"
+git push -u origin main
+
+提示：
+- Username: mopalie
+- Password: 你的 GitHub Personal Access Token
+  (访问 https://github.com/settings/tokens 创建)

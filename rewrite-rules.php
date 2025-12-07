@@ -94,8 +94,8 @@ class Qingfeng_Rewrite_Rules_Manager {
         add_action('admin_init', array($this, 'handle_404_actions'));
         add_action('admin_init', array($this, 'handle_logs_actions'));
         
-        // 处理重定向（优先级设为2，让 Redirections 插件先处理，如果没有匹配再使用我们的）
-        add_action('template_redirect', array($this, 'handle_redirects'), 2);
+        // 处理重定向（优先级设为1，确保在其他处理之前执行）
+        add_action('template_redirect', array($this, 'handle_redirects'), 1);
         
         // 记录404错误
         add_action('template_redirect', array($this, 'log_404_error'), 999);
@@ -552,8 +552,13 @@ class Qingfeng_Rewrite_Rules_Manager {
                     )));
                     
                     // 清除缓存
+                    // 清除所有相关缓存
                     wp_cache_delete('qingfeng_redirects_all', 'qingfeng');
                     wp_cache_delete('qingfeng_redirects_stats', 'qingfeng');
+                    // 如果使用对象缓存，清除相关缓存键
+                    if (function_exists('wp_cache_flush_group')) {
+                        wp_cache_flush_group('qingfeng');
+                    }
                     
                     add_action('admin_notices', function() {
                         echo '<div class="notice notice-success is-dismissible"><p>' . 
@@ -1085,11 +1090,40 @@ class Qingfeng_Rewrite_Rules_Manager {
         // 移除查询字符串
         $request_path = strtok($request_uri, '?');
         
+        // 规范化请求路径（与保存时一致）
+        $request_path_normalized = $this->normalize_url($request_path, true);
+        
+        // 调试日志（仅在WP_DEBUG模式下）
+        if (defined('WP_DEBUG') && WP_DEBUG && isset($_GET['debug_redirect'])) {
+            error_log('Qingfeng Redirect Debug:');
+            error_log('  Request URI: ' . $request_uri);
+            error_log('  Request Path: ' . $request_path);
+            error_log('  Normalized Path: ' . $request_path_normalized);
+        }
+        
         // 先查找本插件的重定向规则（只查找启用的规则）
+        // 尝试精确匹配
         $redirect = $wpdb->get_row($wpdb->prepare(
             "SELECT * FROM {$this->redirects_table} WHERE source_url = %s AND enabled = 1 ORDER BY priority DESC LIMIT 1",
-            $request_path
+            $request_path_normalized
         ));
+        
+        // 如果精确匹配失败，尝试匹配带/不带尾部斜杠的变体
+        if (!$redirect) {
+            // 尝试添加尾部斜杠
+            if (substr($request_path_normalized, -1) !== '/') {
+                $redirect = $wpdb->get_row($wpdb->prepare(
+                    "SELECT * FROM {$this->redirects_table} WHERE source_url = %s AND enabled = 1 ORDER BY priority DESC LIMIT 1",
+                    $request_path_normalized . '/'
+                ));
+            } else {
+                // 尝试移除尾部斜杠
+                $redirect = $wpdb->get_row($wpdb->prepare(
+                    "SELECT * FROM {$this->redirects_table} WHERE source_url = %s AND enabled = 1 ORDER BY priority DESC LIMIT 1",
+                    rtrim($request_path_normalized, '/')
+                ));
+            }
+        }
         
         // 如果本插件没有匹配，且 Redirections 插件存在，尝试从 Redirections 获取
         if (!$redirect && $this->has_redirections_plugin) {
@@ -1099,8 +1133,31 @@ class Qingfeng_Rewrite_Rules_Manager {
                  FROM {$this->redirections_table} 
                  WHERE url = %s AND status = 'enabled' AND match_type = 'url' AND action_type = 'url'
                  LIMIT 1",
-                $request_path
+                $request_path_normalized
             ));
+            
+            // 如果精确匹配失败，尝试匹配带/不带尾部斜杠的变体
+            if (!$redirection) {
+                if (substr($request_path_normalized, -1) !== '/') {
+                    $redirection = $wpdb->get_row($wpdb->prepare(
+                        "SELECT id, url as source_url, action_data as target_url, action_code as status_code,
+                                last_count as hit_count, last_access as last_hit
+                         FROM {$this->redirections_table} 
+                         WHERE url = %s AND status = 'enabled' AND match_type = 'url' AND action_type = 'url'
+                         LIMIT 1",
+                        $request_path_normalized . '/'
+                    ));
+                } else {
+                    $redirection = $wpdb->get_row($wpdb->prepare(
+                        "SELECT id, url as source_url, action_data as target_url, action_code as status_code,
+                                last_count as hit_count, last_access as last_hit
+                         FROM {$this->redirections_table} 
+                         WHERE url = %s AND status = 'enabled' AND match_type = 'url' AND action_type = 'url'
+                         LIMIT 1",
+                        rtrim($request_path_normalized, '/')
+                    ));
+                }
+            }
             
             if ($redirection) {
                 // 转换为我们的格式
@@ -2482,6 +2539,69 @@ class Qingfeng_Rewrite_Rules_Manager {
         .wrap > * {
             max-width: 100% !important;
         }
+        /* 分页按钮优化 - 适中尺寸，易于点击 */
+        .tablenav-pages {
+            margin: 15px 0 !important;
+            padding: 10px 0 !important;
+        }
+        .tablenav-pages a,
+        .tablenav-pages span {
+            display: inline-block !important;
+            min-width: 32px !important;
+            height: 32px !important;
+            line-height: 32px !important;
+            padding: 0 10px !important;
+            margin: 0 3px !important;
+            text-align: center !important;
+            font-size: 13px !important;
+            font-weight: 500 !important;
+            border: 1px solid #c3c4c7 !important;
+            border-radius: 3px !important;
+            background: #fff !important;
+            color: #2c3338 !important;
+            text-decoration: none !important;
+            transition: all 0.2s ease !important;
+            cursor: pointer !important;
+            box-sizing: border-box !important;
+        }
+        .tablenav-pages a:hover {
+            background: #f0f0f1 !important;
+            border-color: #8c8f94 !important;
+            color: #2271b1 !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1) !important;
+        }
+        .tablenav-pages .current {
+            background: #2271b1 !important;
+            border-color: #2271b1 !important;
+            color: #fff !important;
+            font-weight: 600 !important;
+            cursor: default !important;
+        }
+        .tablenav-pages .current:hover {
+            background: #135e96 !important;
+            border-color: #135e96 !important;
+            transform: none !important;
+            box-shadow: none !important;
+        }
+        .tablenav-pages .prev,
+        .tablenav-pages .next {
+            min-width: auto !important;
+            padding: 0 12px !important;
+            font-weight: 500 !important;
+        }
+        .tablenav-pages .dots {
+            border: none !important;
+            background: transparent !important;
+            cursor: default !important;
+            min-width: auto !important;
+            padding: 0 6px !important;
+        }
+        .tablenav-pages .dots:hover {
+            background: transparent !important;
+            transform: none !important;
+            box-shadow: none !important;
+        }
         /* 响应式优化 */
         @media (max-width: 782px) {
             .qingfeng-table-wrapper {
@@ -2489,6 +2609,19 @@ class Qingfeng_Rewrite_Rules_Manager {
                 border-left: none;
                 border-right: none;
                 border-radius: 0;
+            }
+            .tablenav-pages a,
+            .tablenav-pages span {
+                min-width: 30px !important;
+                height: 30px !important;
+                line-height: 30px !important;
+                padding: 0 8px !important;
+                font-size: 12px !important;
+                margin: 0 2px !important;
+            }
+            .tablenav-pages .prev,
+            .tablenav-pages .next {
+                padding: 0 10px !important;
             }
             .qingfeng-table-wrapper table.widefat th,
             .qingfeng-table-wrapper table.widefat td {
@@ -3022,34 +3155,28 @@ class Qingfeng_Rewrite_Rules_Manager {
                 <h2><?php _e('301 重定向管理', 'qingfeng-rewrite-rules-manager'); ?></h2>
                 
                 <!-- 新功能工具栏 -->
-                <div class="button-group" style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 4px;">
-                    <h3 style="margin-top: 0;"><?php _e('工具', 'qingfeng-rewrite-rules-manager'); ?></h3>
-                    
-                    <!-- 重定向链检测 -->
-                    <a href="?page=qingfeng-flush-rewrite-rules&tab=redirects&action=check_chains" class="button">
-                        <?php _e('检测重定向链', 'qingfeng-rewrite-rules-manager'); ?>
-                    </a>
-                    
-                    <!-- 批量导入 -->
-                    <button type="button" class="button" onclick="document.getElementById('import-form').style.display='block';">
-                        <?php _e('批量导入', 'qingfeng-rewrite-rules-manager'); ?>
-                    </button>
-                    
-                    <!-- 批量导出 -->
-                    <a href="<?php echo wp_nonce_url('?page=qingfeng-flush-rewrite-rules&tab=redirects&export_redirects=1&format=csv', 'qingfeng_export_redirects'); ?>" class="button">
-                        <?php _e('导出CSV', 'qingfeng-rewrite-rules-manager'); ?>
-                    </a>
-                    <a href="<?php echo wp_nonce_url('?page=qingfeng-flush-rewrite-rules&tab=redirects&export_redirects=1&format=json', 'qingfeng_export_redirects'); ?>" class="button">
-                        <?php _e('导出JSON', 'qingfeng-rewrite-rules-manager'); ?>
-                    </a>
-                    
-                    <!-- 备份/恢复 -->
-                    <button type="button" class="button" onclick="document.getElementById('backup-form').style.display='block';">
-                        <?php _e('备份规则', 'qingfeng-rewrite-rules-manager'); ?>
-                    </button>
-                    <button type="button" class="button" onclick="document.getElementById('restore-form').style.display='block';">
-                        <?php _e('恢复规则', 'qingfeng-rewrite-rules-manager'); ?>
-                    </button>
+                <div style="margin: 0 0 20px 0; padding: 12px 15px; background: #f8f9fa; border: 1px solid #ddd; border-radius: 4px;">
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                        <span style="font-weight: 600; margin-right: 10px; color: #1d2327;"><?php _e('工具：', 'qingfeng-rewrite-rules-manager'); ?></span>
+                        <a href="?page=qingfeng-flush-rewrite-rules&tab=redirects&action=check_chains" class="button button-small">
+                            <?php _e('检测重定向链', 'qingfeng-rewrite-rules-manager'); ?>
+                        </a>
+                        <button type="button" class="button button-small" onclick="document.getElementById('import-form').style.display='block';">
+                            <?php _e('批量导入', 'qingfeng-rewrite-rules-manager'); ?>
+                        </button>
+                        <a href="<?php echo wp_nonce_url('?page=qingfeng-flush-rewrite-rules&tab=redirects&export_redirects=1&format=csv', 'qingfeng_export_redirects'); ?>" class="button button-small">
+                            <?php _e('导出CSV', 'qingfeng-rewrite-rules-manager'); ?>
+                        </a>
+                        <a href="<?php echo wp_nonce_url('?page=qingfeng-flush-rewrite-rules&tab=redirects&export_redirects=1&format=json', 'qingfeng_export_redirects'); ?>" class="button button-small">
+                            <?php _e('导出JSON', 'qingfeng-rewrite-rules-manager'); ?>
+                        </a>
+                        <button type="button" class="button button-small" onclick="document.getElementById('backup-form').style.display='block';">
+                            <?php _e('备份规则', 'qingfeng-rewrite-rules-manager'); ?>
+                        </button>
+                        <button type="button" class="button button-small" onclick="document.getElementById('restore-form').style.display='block';">
+                            <?php _e('恢复规则', 'qingfeng-rewrite-rules-manager'); ?>
+                        </button>
+                    </div>
                 </div>
                 
                 <!-- 导入表单 -->
@@ -3236,14 +3363,6 @@ class Qingfeng_Rewrite_Rules_Manager {
                             </td>
                         </tr>
                         <tr>
-                            <th><label for="edit_tags"><?php _e('标签', 'qingfeng-rewrite-rules-manager'); ?></label></th>
-                            <td>
-                                <input type="text" name="tags" id="edit_tags" 
-                                       value="<?php echo esc_attr($edit_redirect->tags ?? ''); ?>" 
-                                       class="regular-text" />
-                            </td>
-                        </tr>
-                        <tr>
                             <th><label for="edit_priority"><?php _e('优先级', 'qingfeng-rewrite-rules-manager'); ?></label></th>
                             <td>
                                 <input type="number" name="priority" id="edit_priority" 
@@ -3332,14 +3451,6 @@ class Qingfeng_Rewrite_Rules_Manager {
                             </td>
                         </tr>
                         <tr>
-                            <th><label for="add_tags"><?php _e('标签', 'qingfeng-rewrite-rules-manager'); ?></label></th>
-                            <td>
-                                <input type="text" name="tags" id="add_tags" 
-                                       class="regular-text" 
-                                       placeholder="<?php esc_attr_e('例如：重要,SEO,产品', 'qingfeng-rewrite-rules-manager'); ?>" />
-                            </td>
-                        </tr>
-                        <tr>
                             <th><label for="add_priority"><?php _e('优先级', 'qingfeng-rewrite-rules-manager'); ?></label></th>
                             <td>
                                 <input type="number" name="priority" id="add_priority" 
@@ -3356,26 +3467,26 @@ class Qingfeng_Rewrite_Rules_Manager {
             </div>
             
             <div class="card" style="margin-top: 20px;">
-                <h2><?php _e('重定向列表', 'qingfeng-rewrite-rules-manager'); ?></h2>
+                <h2 style="margin-bottom: 15px;"><?php _e('重定向列表', 'qingfeng-rewrite-rules-manager'); ?></h2>
                 
                 <!-- 搜索和筛选栏 -->
-                <div style="margin: 15px 0; padding: 15px; background: #f8f9fa; border-radius: 4px;">
+                <div style="margin: 0 0 20px 0; padding: 12px 15px; background: #fff; border: 1px solid #ddd; border-radius: 4px;">
                     <form method="get" style="display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;">
                         <input type="hidden" name="page" value="qingfeng-flush-rewrite-rules" />
                         <input type="hidden" name="tab" value="redirects" />
                         
                         <!-- 搜索框 -->
-                        <div style="flex: 1; min-width: 200px;">
-                            <label style="display: block; margin-bottom: 5px; font-weight: 600;"><?php _e('搜索', 'qingfeng-rewrite-rules-manager'); ?></label>
+                        <div style="flex: 1; min-width: 180px;">
+                            <label style="display: block; margin-bottom: 4px; font-weight: 500; font-size: 12px; color: #50575e;"><?php _e('搜索', 'qingfeng-rewrite-rules-manager'); ?></label>
                             <input type="text" name="s" value="<?php echo esc_attr($search); ?>" 
-                                   placeholder="<?php esc_attr_e('搜索源URL或目标URL...', 'qingfeng-rewrite-rules-manager'); ?>" 
-                                   class="regular-text" />
+                                   placeholder="<?php esc_attr_e('搜索URL...', 'qingfeng-rewrite-rules-manager'); ?>" 
+                                   class="regular-text" style="width: 100%;" />
                         </div>
                         
                         <!-- 分组筛选 -->
-                        <div style="min-width: 150px;">
-                            <label style="display: block; margin-bottom: 5px; font-weight: 600;"><?php _e('分组', 'qingfeng-rewrite-rules-manager'); ?></label>
-                            <select name="filter_group" class="regular-text">
+                        <div style="min-width: 130px;">
+                            <label style="display: block; margin-bottom: 4px; font-weight: 500; font-size: 12px; color: #50575e;"><?php _e('分组', 'qingfeng-rewrite-rules-manager'); ?></label>
+                            <select name="filter_group" class="regular-text" style="width: 100%;">
                                 <option value=""><?php _e('全部分组', 'qingfeng-rewrite-rules-manager'); ?></option>
                                 <?php foreach ($all_groups as $group): ?>
                                 <option value="<?php echo esc_attr($group); ?>" <?php selected($filter_group, $group); ?>>
@@ -3386,9 +3497,9 @@ class Qingfeng_Rewrite_Rules_Manager {
                         </div>
                         
                         <!-- 状态码筛选 -->
-                        <div style="min-width: 120px;">
-                            <label style="display: block; margin-bottom: 5px; font-weight: 600;"><?php _e('状态码', 'qingfeng-rewrite-rules-manager'); ?></label>
-                            <select name="filter_status" class="regular-text">
+                        <div style="min-width: 100px;">
+                            <label style="display: block; margin-bottom: 4px; font-weight: 500; font-size: 12px; color: #50575e;"><?php _e('状态码', 'qingfeng-rewrite-rules-manager'); ?></label>
+                            <select name="filter_status" class="regular-text" style="width: 100%;">
                                 <option value=""><?php _e('全部', 'qingfeng-rewrite-rules-manager'); ?></option>
                                 <option value="301" <?php selected($filter_status, '301'); ?>>301</option>
                                 <option value="302" <?php selected($filter_status, '302'); ?>>302</option>
@@ -3397,9 +3508,9 @@ class Qingfeng_Rewrite_Rules_Manager {
                         </div>
                         
                         <!-- 启用状态筛选 -->
-                        <div style="min-width: 120px;">
-                            <label style="display: block; margin-bottom: 5px; font-weight: 600;"><?php _e('启用状态', 'qingfeng-rewrite-rules-manager'); ?></label>
-                            <select name="filter_enabled" class="regular-text">
+                        <div style="min-width: 100px;">
+                            <label style="display: block; margin-bottom: 4px; font-weight: 500; font-size: 12px; color: #50575e;"><?php _e('启用', 'qingfeng-rewrite-rules-manager'); ?></label>
+                            <select name="filter_enabled" class="regular-text" style="width: 100%;">
                                 <option value=""><?php _e('全部', 'qingfeng-rewrite-rules-manager'); ?></option>
                                 <option value="1" <?php selected($filter_enabled, '1'); ?>><?php _e('已启用', 'qingfeng-rewrite-rules-manager'); ?></option>
                                 <option value="0" <?php selected($filter_enabled, '0'); ?>><?php _e('已禁用', 'qingfeng-rewrite-rules-manager'); ?></option>
@@ -3407,9 +3518,9 @@ class Qingfeng_Rewrite_Rules_Manager {
                         </div>
                         
                         <!-- 排序 -->
-                        <div style="min-width: 120px;">
-                            <label style="display: block; margin-bottom: 5px; font-weight: 600;"><?php _e('排序', 'qingfeng-rewrite-rules-manager'); ?></label>
-                            <select name="orderby" class="regular-text">
+                        <div style="min-width: 110px;">
+                            <label style="display: block; margin-bottom: 4px; font-weight: 500; font-size: 12px; color: #50575e;"><?php _e('排序', 'qingfeng-rewrite-rules-manager'); ?></label>
+                            <select name="orderby" class="regular-text" style="width: 100%;">
                                 <option value="priority" <?php selected($orderby, 'priority'); ?>><?php _e('优先级', 'qingfeng-rewrite-rules-manager'); ?></option>
                                 <option value="created_at" <?php selected($orderby, 'created_at'); ?>><?php _e('创建时间', 'qingfeng-rewrite-rules-manager'); ?></option>
                                 <option value="hit_count" <?php selected($orderby, 'hit_count'); ?>><?php _e('访问次数', 'qingfeng-rewrite-rules-manager'); ?></option>
@@ -3418,44 +3529,52 @@ class Qingfeng_Rewrite_Rules_Manager {
                             </select>
                         </div>
                         
-                        <div style="min-width: 100px;">
-                            <label style="display: block; margin-bottom: 5px; font-weight: 600;"><?php _e('顺序', 'qingfeng-rewrite-rules-manager'); ?></label>
-                            <select name="order" class="regular-text">
+                        <div style="min-width: 90px;">
+                            <label style="display: block; margin-bottom: 4px; font-weight: 500; font-size: 12px; color: #50575e;"><?php _e('顺序', 'qingfeng-rewrite-rules-manager'); ?></label>
+                            <select name="order" class="regular-text" style="width: 100%;">
                                 <option value="DESC" <?php selected($order, 'DESC'); ?>><?php _e('降序', 'qingfeng-rewrite-rules-manager'); ?></option>
                                 <option value="ASC" <?php selected($order, 'ASC'); ?>><?php _e('升序', 'qingfeng-rewrite-rules-manager'); ?></option>
                             </select>
                         </div>
                         
                         <!-- 按钮 -->
-                        <div>
+                        <div style="display: flex; gap: 8px;">
                             <input type="submit" class="button button-primary" value="<?php esc_attr_e('筛选', 'qingfeng-rewrite-rules-manager'); ?>" />
                             <a href="?page=qingfeng-flush-rewrite-rules&tab=redirects" class="button"><?php _e('重置', 'qingfeng-rewrite-rules-manager'); ?></a>
                         </div>
                     </form>
                     
                     <!-- 显示结果统计 -->
-                    <p style="margin: 10px 0 0 0; color: #666;">
-                        <?php printf(__('共找到 %d 条重定向规则', 'qingfeng-rewrite-rules-manager'), $total_count); ?>
-                        <?php if ($total_pages > 1): ?>
-                        | <?php printf(__('第 %d/%d 页', 'qingfeng-rewrite-rules-manager'), $paged, $total_pages); ?>
+                    <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #ddd; display: flex; justify-content: space-between; align-items: center;">
+                        <span style="color: #50575e; font-size: 13px;">
+                            <strong><?php printf(__('共 %d 条', 'qingfeng-rewrite-rules-manager'), $total_count); ?></strong>
+                            <?php if ($total_pages > 1): ?>
+                            <span style="color: #8c8f94; margin-left: 8px;"><?php printf(__('第 %d/%d 页', 'qingfeng-rewrite-rules-manager'), $paged, $total_pages); ?></span>
+                            <?php endif; ?>
+                        </span>
+                        <?php if (!empty($redirects)): ?>
+                        <span style="color: #8c8f94; font-size: 12px;">
+                            <?php _e('每页显示', 'qingfeng-rewrite-rules-manager'); ?> <?php echo $per_page; ?> <?php _e('条', 'qingfeng-rewrite-rules-manager'); ?>
+                        </span>
                         <?php endif; ?>
-                    </p>
+                    </div>
                 </div>
                 
                 <?php if (!empty($redirects)): ?>
                 <form method="post" id="redirects-form">
                     <?php wp_nonce_field('qingfeng_bulk_delete_redirects'); ?>
-                    <div class="button-group" style="margin-bottom: 15px;">
-                        <input type="submit" name="bulk_delete_redirects" class="button" 
-                               value="<?php esc_attr_e('批量删除选中项', 'qingfeng-rewrite-rules-manager'); ?>" 
+                    <div style="margin-bottom: 15px; padding: 10px 12px; background: #f6f7f7; border: 1px solid #ddd; border-radius: 4px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                        <span style="font-weight: 500; margin-right: 5px; color: #1d2327; font-size: 13px;"><?php _e('批量操作：', 'qingfeng-rewrite-rules-manager'); ?></span>
+                        <input type="submit" name="bulk_delete_redirects" class="button button-small" 
+                               value="<?php esc_attr_e('删除', 'qingfeng-rewrite-rules-manager'); ?>" 
                                onclick="return confirm('<?php esc_attr_e('确定要删除选中的重定向规则吗？', 'qingfeng-rewrite-rules-manager'); ?>');" />
                         <?php wp_nonce_field('qingfeng_bulk_enable_redirects'); ?>
-                        <input type="submit" name="bulk_enable_redirects" class="button" 
-                               value="<?php esc_attr_e('批量启用', 'qingfeng-rewrite-rules-manager'); ?>" />
+                        <input type="submit" name="bulk_enable_redirects" class="button button-small" 
+                               value="<?php esc_attr_e('启用', 'qingfeng-rewrite-rules-manager'); ?>" />
                         <?php wp_nonce_field('qingfeng_bulk_disable_redirects'); ?>
-                        <input type="submit" name="bulk_disable_redirects" class="button" 
-                               value="<?php esc_attr_e('批量禁用', 'qingfeng-rewrite-rules-manager'); ?>" />
-                        <button type="button" class="button" onclick="document.getElementById('bulk-edit-form').style.display='block';">
+                        <input type="submit" name="bulk_disable_redirects" class="button button-small" 
+                               value="<?php esc_attr_e('禁用', 'qingfeng-rewrite-rules-manager'); ?>" />
+                        <button type="button" class="button button-small" onclick="document.getElementById('bulk-edit-form').style.display='block';">
                             <?php _e('批量编辑', 'qingfeng-rewrite-rules-manager'); ?>
                         </button>
                     </div>
@@ -3469,15 +3588,6 @@ class Qingfeng_Rewrite_Rules_Manager {
                                 <th><label for="bulk_group_name"><?php _e('分组', 'qingfeng-rewrite-rules-manager'); ?></label></th>
                                 <td>
                                     <input type="text" name="bulk_group_name" id="bulk_group_name" 
-                                           class="regular-text" 
-                                           placeholder="<?php esc_attr_e('留空则不更新', 'qingfeng-rewrite-rules-manager'); ?>" />
-                                    <p class="description"><?php _e('留空则不更新此字段', 'qingfeng-rewrite-rules-manager'); ?></p>
-                                </td>
-                            </tr>
-                            <tr>
-                                <th><label for="bulk_tags"><?php _e('标签', 'qingfeng-rewrite-rules-manager'); ?></label></th>
-                                <td>
-                                    <input type="text" name="bulk_tags" id="bulk_tags" 
                                            class="regular-text" 
                                            placeholder="<?php esc_attr_e('留空则不更新', 'qingfeng-rewrite-rules-manager'); ?>" />
                                     <p class="description"><?php _e('留空则不更新此字段', 'qingfeng-rewrite-rules-manager'); ?></p>
@@ -3644,16 +3754,18 @@ class Qingfeng_Rewrite_Rules_Manager {
                     
                     <!-- 分页 -->
                     <?php if ($total_pages > 1): ?>
-                    <div class="tablenav" style="margin-top: 15px;">
+                    <div class="tablenav" style="margin-top: 20px; margin-bottom: 20px;">
                         <div class="tablenav-pages">
                             <?php
                             $page_links = paginate_links(array(
                                 'base' => add_query_arg('paged', '%#%'),
                                 'format' => '',
-                                'prev_text' => __('&laquo;'),
-                                'next_text' => __('&raquo;'),
+                                'prev_text' => __('&laquo; 上一页'),
+                                'next_text' => __('下一页 &raquo;'),
                                 'total' => $total_pages,
-                                'current' => $paged
+                                'current' => $paged,
+                                'mid_size' => 2,
+                                'end_size' => 1
                             ));
                             echo $page_links;
                             ?>
